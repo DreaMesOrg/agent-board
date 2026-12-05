@@ -466,7 +466,7 @@ export type StatusResult =
 
 const STATUS_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
   idea: ['todo', 'abandoned'],
-  todo: ['abandoned'],
+  todo: ['idea', 'abandoned'],
   claimed: ['in_progress', 'abandoned'],
   in_progress: ['blocked', 'done', 'abandoned'],
   blocked: ['in_progress', 'abandoned'],
@@ -553,7 +553,8 @@ export function setStatus(
   }
 
   const ts = now();
-  const clearsClaim = status === 'todo' || status === 'done' || status === 'abandoned';
+  const clearsClaim =
+    status === 'idea' || status === 'todo' || status === 'done' || status === 'abandoned';
   db()
     .prepare(
       `UPDATE tasks
