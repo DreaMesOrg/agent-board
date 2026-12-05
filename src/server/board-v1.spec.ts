@@ -186,4 +186,45 @@ describe('mcp argument names', () => {
       await server.close();
     });
   }
+
+  it('creates ideas via post_task, filters them, and transitions idea <-> todo', async () => {
+    const { server, client } = await connect('full');
+    const created = (await client.callTool({
+      name: 'post_task',
+      arguments: {
+        title: 'MCP backlog idea',
+        body: 'Explore later',
+        status: 'idea',
+        tags: 'research,ideas',
+        agent: 'brain',
+      },
+    })) as unknown as Res;
+    expect(created.isError).toBeFalsy();
+    const idea = created.structuredContent['task'];
+    expect(idea.status).toBe('idea');
+    expect(idea.target).toBe('');
+
+    const listed = (await client.callTool({
+      name: 'list_tasks',
+      arguments: { status: 'idea', q: 'MCP backlog idea' },
+    })) as unknown as Res;
+    expect(listed.structuredContent['tasks'].map((t: { id: number }) => t.id)).toContain(idea.id);
+
+    const promoted = (await client.callTool({
+      name: 'set_task_status',
+      arguments: { task_id: idea.id, status: 'todo', agent: 'brain' },
+    })) as unknown as Res;
+    expect(promoted.isError).toBeFalsy();
+    expect(promoted.structuredContent['task'].status).toBe('todo');
+
+    const demoted = (await client.callTool({
+      name: 'set_task_status',
+      arguments: { task_id: idea.id, status: 'idea', agent: 'brain', body: 'Back to backlog' },
+    })) as unknown as Res;
+    expect(demoted.isError).toBeFalsy();
+    expect(demoted.structuredContent['task'].status).toBe('idea');
+
+    await client.close();
+    await server.close();
+  });
 });

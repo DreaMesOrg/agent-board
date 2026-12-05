@@ -254,8 +254,9 @@ const BOARD_TOOLS: readonly BoardTool[] = [
 
   defineTool({
     name: 'post_task',
-    description: 'Post a new task to the shared board. Put the task text in body; set target to address it to someone.',
-    keywords: 'create add new work item ticket',
+    description:
+      'Post a new task or backlog idea to the shared board. Put the text in body; set target to address it to someone, or status="idea" for an unassigned backlog idea.',
+    keywords: 'create add new work item ticket idea backlog',
     shape: {
       title: z.string().trim().min(1).max(500).describe('Short one-line summary of the work.'),
       repo: repoArg().optional(),
@@ -270,14 +271,28 @@ const BOARD_TOOLS: readonly BoardTool[] = [
         .optional()
         .describe(`${TARGET_HELP} Omit for anyone.`),
       due_date: dueDateArg().optional(),
+      status: z
+        .enum(['todo', 'idea'])
+        .optional()
+        .describe('Initial status: "todo" (default) or "idea" (unassigned backlog idea, no webhook).'),
     },
-    handler: ({ title, repo, body, tags, priority, agent, target, due_date }) => {
+    handler: ({ title, repo, body, tags, priority, agent, target, due_date, status }) => {
       const due = parseDueDate(due_date);
       if (due === 'invalid') return toolError('due_date must be YYYY-MM-DD.');
       const prio = parsePriority(priority);
       if (prio === 'invalid') return toolError('priority must be an integer or low/normal/high/urgent.');
       return toolResult({
-        task: createTask({ title, repo, body, tags, priority: prio, created_by: agent, target, due_date: due }),
+        task: createTask({
+          title,
+          repo,
+          body,
+          tags,
+          priority: prio,
+          created_by: agent,
+          target,
+          due_date: due,
+          status,
+        }),
       });
     },
   }),
@@ -480,8 +495,9 @@ const BOARD_TOOLS: readonly BoardTool[] = [
 
   defineTool({
     name: 'set_task_status',
-    description: 'Change a task status: todo, claimed, in_progress, blocked, done, abandoned. Optional note in body.',
-    keywords: 'start done finish in_progress blocked progress update',
+    description:
+      'Change a task status: idea, todo, claimed, in_progress, blocked, done, abandoned. Optional note in body.',
+    keywords: 'start done finish in_progress blocked progress update idea promote demote',
     shape: {
       task_id: taskIdArg(),
       status: z.enum(TASK_STATUSES).describe(`New status. ${STATUS_HELP}`),
