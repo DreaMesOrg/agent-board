@@ -83,10 +83,18 @@ REST: `GET /tasks?target=chatgpt`, `GET /targets`, `GET /me`, `POST /tasks/:id/r
 
 ### Notifications
 
-When a task is created, or `update_task` / `PATCH /tasks/:id` changes its target, the board
-can notify other systems. Delivery is fire-and-forget (5 s timeout, 2 retries with backoff):
+Post a targeted `todo` directly with `post_task` (`task.created`). Use `orchestrator` for
+General, or `clashboard`, `brain`, or `side` for a domain. Ideas stay silent until promoted.
+Promoting a targeted idea via `set_task_status`, handing off, or changing the target of a
+non-idea emits `task.retargeted`. A same-target `handoff_task` retries an unclaimed todo
+with a fresh delivery ID. Owned tasks reject this retry. Handing off to a different target releases ownership.
+
+Delivery is fire-and-forget (5 s timeout, 2 retries with backoff):
 it never blocks or fails the API/MCP call. Nothing is sent when the creator is the target
-itself (e.g. `orchestrator` posting for `orchestrator`). Logs name only the destination host.
+itself (e.g. `orchestrator` posting for `orchestrator`). JSON logs identify each webhook by its
+one-based configuration index. An HTTP success records transport only. A receiver may filter
+the event or be busy. Check the task's claim and status, and on recovery list targeted todos
+and claim before working.
 
 | Variable | Meaning |
 | --- | --- |

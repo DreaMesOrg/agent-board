@@ -184,7 +184,7 @@ describe('notify', () => {
     expect(JSON.parse(init.body as string).event).toBe('queue.granted');
   });
 
-  it('retries, then gives up, logging only hosts and never secrets', async () => {
+  it('retries, then gives up, logging sink indexes and never secrets', async () => {
     const logs: string[] = [];
     const f = vi.fn(async () => {
       throw new Error(`connect failed ${SECRET_URL} ${TOKEN}`);
@@ -198,9 +198,39 @@ describe('notify', () => {
     );
     expect(f).toHaveBeenCalledTimes(6); // 2 sinks x (1 + 2 retries)
     const all = logs.join('\n');
-    expect(all).toContain('hooks.example.com');
+    expect(all).not.toContain('hooks.example.com');
+    expect(JSON.parse(logs[0])).toMatchObject({
+      event: 'task.created', task_id: 7, target: 'chatgpt', sink: 'webhook:1',
+      delivery_id: expect.any(String), attempt: 1, outcome: 'network_error',
+    });
     expect(all).not.toContain('s3cr3t');
     expect(all).not.toContain(TOKEN);
+  });
+
+  it('reuses the signed body for HTTP retries and records each outcome', async () => {
+    const logs: string[] = [];
+    const f = okFetch()
+      .mockResolvedValueOnce(new Response(SECRET_URL, { status: 429 }))
+      .mockResolvedValueOnce(new Response(TOKEN, { status: 503 }));
+    await dispatch('task.retargeted', task(), cfg({ webhookSecret: TOKEN }), f, (m) => logs.push(m));
+    const body = String(f.mock.calls[0][1]?.body);
+    expect(f.mock.calls.map(([, init]) => init?.body)).toEqual([body, body, body]);
+    expect(logs.map((m) => JSON.parse(m))).toMatchObject([429, 503, 204].map((status, i) => ({
+      task_id: 7, event: 'task.retargeted', target: 'chatgpt',
+      delivery_id: JSON.parse(body).delivery_id, attempt: i + 1, status,
+      outcome: status === 204 ? 'http_ok' : 'http_error',
+    })));
+    expect(logs.join('')).not.toContain(SECRET_URL);
+    expect(logs.join('')).not.toContain(TOKEN);
+  });
+
+  it('records skipped wakes without sending them', async () => {
+    const f = okFetch();
+    const log = vi.fn();
+    await dispatch('task.created', task({ created_by: 'chatgpt' }), cfg(), f, log);
+    await dispatch('task.created', task(), cfg({ webhookUrls: [] }), f, log);
+    expect(f).not.toHaveBeenCalled();
+    expect(log.mock.calls.map(([m]) => JSON.parse(m).outcome)).toEqual(['self_loop', 'no_webhooks']);
   });
 
   it('parses the env and drops non-http entries', () => {
@@ -215,6 +245,8 @@ describe('notify', () => {
 describe('task creation with failing notifications', () => {
   let tempDir: string;
   afterAll(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
@@ -225,6 +257,8 @@ describe('task creation with failing notifications', () => {
     vi.stubEnv('AGENT_BOARD_DB', join(tempDir, 'board.db'));
     vi.stubEnv('AGENT_BOARD_NOTIFY_IN_TESTS', '1');
     vi.stubEnv('AGENT_BOARD_WEBHOOK_URLS', SECRET_URL);
+    vi.stubEnv('AGENT_BOARD_DISCORD_BOT_TOKEN', '');
+    vi.useFakeTimers();
     const f = vi.fn(() => {
       throw new Error('boom');
     });
@@ -235,7 +269,11 @@ describe('task creation with failing notifications', () => {
     expect(created.id).toBeGreaterThan(0);
     const moved = repo.updateTask(created.id, { target: 'lorenzo' });
     expect(moved?.target).toBe('lorenzo');
-    await vi.waitFor(() => expect(f.mock.calls.length).toBeGreaterThanOrEqual(2));
+    await vi.runAllTimersAsync();
+    expect(f).toHaveBeenCalledTimes(6);
+    expect(repo.listTasks({ target: 'lorenzo', status: 'todo' })).toEqual([moved]);
+    expect(repo.claimTask(created.id, 'recovered').ok).toBe(true);
+    expect(repo.claimTask(created.id, 'late').ok).toBe(false);
     expect(warn.mock.calls.flat().join('\n')).not.toContain('s3cr3t');
     (await import('./db')).closeDatabase();
   });

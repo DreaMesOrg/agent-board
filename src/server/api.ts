@@ -429,7 +429,7 @@ export function createApiRouter(): Router {
 
   /**
    * Hand off / reassign a task (or promote an `idea` to `todo`) for a new target.
-   * Atomically clears any claim, sets status = `todo`, updates `target`, logs a
+   * Rejects same-target retries on owned tasks. Otherwise clears the claim, sets status = `todo`, updates `target`, logs a
    * `handoff` entry, and fires `task.retargeted`.
    */
   api.post('/tasks/:id/handoff', (req: Request, res: Response) => {
@@ -458,7 +458,9 @@ export function createApiRouter(): Router {
     if (!outcome.ok) {
       if (outcome.reason === 'not_found') res.status(404).json({ error: 'not found' });
       else if (outcome.reason === 'invalid_target') res.status(400).json({ error: 'target is required' });
-      else res.status(409).json({ error: `cannot hand off ${outcome.task.status} task without reopen=true`, task: outcome.task });
+      else if (outcome.reason === 'conflict') {
+        res.status(409).json({ error: 'Task already claimed or changed. Refresh before handing off.', task: outcome.task });
+      } else res.status(409).json({ error: `cannot hand off ${outcome.task.status} task without reopen=true`, task: outcome.task });
       return;
     }
     res.json(outcome.task);

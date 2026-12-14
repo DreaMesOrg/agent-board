@@ -12,7 +12,7 @@
  *
  * Delivery is fire-and-forget: it never throws into, or delays, the request
  * that created the task. URLs and tokens may carry secrets, so logs name only
- * the destination host.
+ * the sink and its position in the webhook list.
  */
 import { createHmac, randomUUID } from 'node:crypto';
 import type { Task } from './repo';
@@ -141,25 +141,27 @@ export function discordMessage(task: Task, boardUrl: string): string {
   return `New board task #${task.id} for ${target}: ${task.title} — ${boardUrl}/?task=${task.id}`;
 }
 
-function hostOf(url: string): string {
-  try {
-    return new URL(url).host;
-  } catch {
-    return '(invalid url)';
-  }
-}
+type Delivery = {
+  event: TaskEventName | QueueEvent['event'];
+  delivery_id: string;
+  task_id?: number;
+  target?: string;
+};
 
 /** POST with timeout and retries; resolves true on 2xx. Never rejects. */
 async function deliver(
   url: string,
   init: { headers: Record<string, string>; body: string },
-  label: string,
+  delivery: Delivery,
+  sink: string,
   cfg: NotifyConfig,
   doFetch: Fetch,
   log: Logger,
 ): Promise<boolean> {
   for (let attempt = 0; attempt <= cfg.retries; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, cfg.backoffMs * 2 ** (attempt - 1)));
+    const record = (outcome: string, status?: number) =>
+      log(JSON.stringify({ ...delivery, sink, attempt: attempt + 1, outcome, status }));
     try {
       const res = await doFetch(url, {
         method: 'POST',
@@ -167,12 +169,11 @@ async function deliver(
         body: init.body,
         signal: AbortSignal.timeout(cfg.timeoutMs),
       });
+      record(res.ok ? 'http_ok' : 'http_error', res.status);
       if (res.ok) return true;
-      log(`notify: ${label} returned HTTP ${res.status} (attempt ${attempt + 1})`);
       if (res.status >= 400 && res.status < 500 && res.status !== 429) return false;
     } catch (error) {
-      const name = error instanceof Error ? error.name : 'Error';
-      log(`notify: ${label} failed with ${name} (attempt ${attempt + 1})`);
+      record(error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network_error');
     }
   }
   return false;
@@ -180,7 +181,8 @@ async function deliver(
 
 /** One signed POST per configured webhook URL, all with the same body. */
 function webhookJobs(
-  payload: unknown,
+  payload: ReturnType<typeof buildPayload> | ReturnType<typeof buildQueueEventPayload>,
+  delivery: Delivery,
   cfg: NotifyConfig,
   doFetch: Fetch,
   log: Logger,
@@ -189,8 +191,8 @@ function webhookJobs(
   const body = JSON.stringify(payload);
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (cfg.webhookSecret) headers['x-board-signature'] = sign(body, cfg.webhookSecret);
-  return cfg.webhookUrls.map((url) =>
-    deliver(url, { headers, body }, `webhook ${hostOf(url)}`, cfg, doFetch, log),
+  return cfg.webhookUrls.map((url, index) =>
+    deliver(url, { headers, body }, delivery, `webhook:${index + 1}`, cfg, doFetch, log),
   );
 }
 
@@ -206,8 +208,19 @@ export async function dispatch(
   log: Logger = (m) => console.warn(m),
 ): Promise<void> {
   try {
-    if (isSelfLoop(task)) return;
-    const jobs = webhookJobs(buildPayload(event, task, cfg.boardUrl), cfg, doFetch, log);
+    const payload = buildPayload(event, task, cfg.boardUrl);
+    const delivery = {
+      event, task_id: task.id, delivery_id: payload.delivery_id,
+      target: payload.task.target,
+    };
+    if (isSelfLoop(task)) {
+      log(JSON.stringify({ ...delivery, outcome: 'self_loop' }));
+      return;
+    }
+    if (!cfg.webhookUrls.length) {
+      log(JSON.stringify({ ...delivery, outcome: 'no_webhooks' }));
+    }
+    const jobs = webhookJobs(payload, delivery, cfg, doFetch, log);
     if (
       event === 'task.created' &&
       cfg.discordToken &&
@@ -229,6 +242,7 @@ export async function dispatch(
             },
             body,
           },
+          delivery,
           'discord',
           cfg,
           doFetch,
@@ -250,7 +264,9 @@ export async function dispatchQueueEvent(
   log: Logger = (m) => console.warn(m),
 ): Promise<void> {
   try {
-    await Promise.all(webhookJobs(buildQueueEventPayload(e, cfg.boardUrl), cfg, doFetch, log));
+    const payload = buildQueueEventPayload(e, cfg.boardUrl);
+    const { event, delivery_id } = payload;
+    await Promise.all(webhookJobs(payload, { event, delivery_id }, cfg, doFetch, log));
   } catch {
     log('notify: unexpected error while dispatching');
   }
