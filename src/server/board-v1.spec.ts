@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -186,6 +186,65 @@ describe('mcp argument names', () => {
       await server.close();
     });
   }
+
+  it('dispatches targeted todos, promotions and safe retries through MCP', async () => {
+    const { server, client } = await connect('full');
+    const events: { event: string; delivery_id: string; task: { id: number; target: string } }[] = [];
+    vi.stubEnv('AGENT_BOARD_NOTIFY_IN_TESTS', '1');
+    vi.stubEnv('AGENT_BOARD_WEBHOOK_URLS', 'https://receiver.invalid/hook');
+    vi.stubEnv('AGENT_BOARD_DISCORD_BOT_TOKEN', '');
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      events.push(JSON.parse(String(init.body)));
+      return new Response(null, { status: 202 });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const call = (name: string, args: Record<string, unknown>) =>
+      client.callTool({ name, arguments: { agent: 'sender', ...args } }) as Promise<Res>;
+    const post = async (status: string) =>
+      (await call('post_task', { title: 'dispatch', status, target: 'brain' })).structuredContent['task'].id;
+    try {
+      const tools = (await client.listTools()).tools;
+      for (const name of ['post_task', 'handoff_task']) {
+        const description = tools.find((t) => t.name === name)?.description;
+        for (const target of ['orchestrator', 'clashboard', 'brain', 'side', 'chatgpt', 'alessandro']) {
+          expect(description).toContain(target);
+        }
+      }
+      const task_id = await post('todo');
+      const first = await post('idea');
+      const second = await post('idea');
+      expect(events).toMatchObject([{ event: 'task.created', task: { id: task_id, target: 'brain' } }]);
+      await call('set_task_status', { task_id: first, status: 'todo' });
+      await call('handoff_task', { task_id: second, target: 'brain' });
+      const retry = { task_id, target: ' Brain ' };
+      await call('handoff_task', retry);
+      expect(events.slice(1)).toMatchObject([first, second, task_id].map((id) => ({
+        event: 'task.retargeted', task: { id, target: 'brain' },
+      })));
+      expect(new Set(events.map((e) => e.delivery_id)).size).toBe(4);
+
+      // A busy receiver accepted the wake but did not yet take ownership.
+      expect(repo.listTasks({ target: 'brain', status: 'todo' }).map((t) => t.id)).toContain(task_id);
+      expect(repo.claimTask(task_id, 'worker').ok).toBe(true);
+      expect(repo.claimTask(task_id, 'duplicate').ok).toBe(false);
+      for (const status of ['claimed', 'in_progress', 'blocked'] as const) {
+        if (status !== 'claimed') expect(repo.setStatus(task_id, status, 'worker').ok).toBe(true);
+        const before = repo.getTask(task_id);
+        expect((await call('handoff_task', { ...retry, result: 'stale' })).isError).toBe(true);
+        expect(repo.getTask(task_id)).toEqual(before);
+        expect(events).toHaveLength(4);
+      }
+      const moved = await call('handoff_task', { task_id, target: 'side' });
+      expect(moved.structuredContent['task']).toMatchObject({ status: 'todo', claimed_by: null, target: 'side' });
+      expect(events.slice(4)).toMatchObject([{ event: 'task.retargeted', task: { id: task_id, target: 'side' } }]);
+    } finally {
+      warn.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await client.close();
+      await server.close();
+    }
+  });
 
   it('creates ideas via post_task, filters them, and transitions idea <-> todo', async () => {
     const { server, client } = await connect('full');

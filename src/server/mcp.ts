@@ -78,7 +78,7 @@ const STATUS_HELP =
   'idea = unassigned backlog idea (no webhook); todo = open, nobody on it; claimed = someone took it; in_progress = being worked; ' +
   'blocked = waiting on something; done = finished; abandoned = dropped.';
 const TARGET_HELP =
-  'Who the task is for: "orchestrator", "chatgpt", or a person\'s username such as "alessandro" or "lorenzo". Case-insensitive.';
+  'Use "orchestrator" for General ("general" is not an alias), "clashboard", "brain", "side", "chatgpt", or a username such as "alessandro" or "lorenzo". Case-insensitive.';
 const taskIdArg = () =>
   z.coerce
     .number()
@@ -255,7 +255,7 @@ const BOARD_TOOLS: readonly BoardTool[] = [
   defineTool({
     name: 'post_task',
     description:
-      'Post a new task or backlog idea to the shared board. Put the text in body; set target to address it to someone, or status="idea" for an unassigned backlog idea.',
+      'Post a todo to notify its target immediately, or an idea to defer notification until promotion. ' + TARGET_HELP,
     keywords: 'create add new work item ticket idea backlog',
     shape: {
       title: z.string().trim().min(1).max(500).describe('Short one-line summary of the work.'),
@@ -468,7 +468,7 @@ const BOARD_TOOLS: readonly BoardTool[] = [
   defineTool({
     name: 'handoff_task',
     description:
-      'Promote an idea to todo or reassign an active task to another agent/target. Atomically clears any claim, sets status to todo, logs the handoff note, and notifies the new target.',
+      'Promote an idea, retry an unclaimed todo, or reassign to a different target and clear its claim. Same-target retries conflict on owned tasks. ' + TARGET_HELP,
     keywords: 'reassign handoff delegate promote idea transfer target',
     shape: {
       task_id: taskIdArg(),
@@ -487,7 +487,9 @@ const BOARD_TOOLS: readonly BoardTool[] = [
               ? `Task #${task_id} was not found.`
               : outcome.reason === 'invalid_target'
                 ? 'Target is required.'
-                : `Task #${task_id} is ${outcome.task.status}; pass reopen=true to hand it off.`,
+                : outcome.reason === 'conflict'
+                  ? `Task #${task_id} is ${outcome.task.status} (claimed by ${outcome.task.claimed_by ?? 'nobody'}). Refresh before handing off.`
+                  : `Task #${task_id} is ${outcome.task.status}; pass reopen=true to hand it off.`,
             outcome,
           );
     },

@@ -576,6 +576,9 @@ export function setStatus(
     kind: 'status',
     message: message ? `${status}: ${message}` : status,
   });
+  if (existing.status === 'idea' && status === 'todo' && task.target) {
+    notifyTaskEvent('task.retargeted', task);
+  }
   return { ok: true, task };
 }
 
@@ -621,11 +624,12 @@ export type HandoffResult =
   | { ok: true; task: Task }
   | { ok: false; reason: 'not_found' }
   | { ok: false; reason: 'invalid_target' }
+  | { ok: false; reason: 'conflict'; task: Task }
   | { ok: false; reason: 'closed'; task: Task };
 
 /**
  * Promote an `idea` to `todo` or reassign an active task to a new target.
- * Atomically clears any existing claim, sets `status = 'todo'`, updates `target`,
+ * On reassignment, atomically clears any existing claim, sets `status = 'todo'`, updates `target`,
  * optionally records `result`, logs a `handoff` activity entry, and fires `task.retargeted`.
  */
 export function handoffTask(
@@ -646,19 +650,20 @@ export function handoffTask(
     return { ok: false, reason: 'closed', task: existing };
   }
   const ts = now();
-  const nextResult = input.result !== undefined ? input.result : existing.result;
-  db()
+  // Check ownership in the write itself. A retry may race a receiver claiming the task.
+  const change = db()
     .prepare(
       `UPDATE tasks
-          SET status = 'todo',
-              claimed_by = NULL,
-              claimed_at = NULL,
-              target = ?,
-              result = ?,
-              updated_at = ?
-        WHERE id = ?`,
+          SET status = 'todo', claimed_by = NULL, claimed_at = NULL,
+              target = ?, result = COALESCE(?, result), updated_at = ?
+        WHERE id = ? AND target = ? AND status = ? AND claimed_by IS ?
+          AND (target <> ? OR (claimed_by IS NULL AND status NOT IN ('claimed', 'in_progress', 'blocked')))`,
     )
-    .run(nextTarget, nextResult, ts, id);
+    .run(nextTarget, input.result ?? null, ts, id, existing.target, existing.status, existing.claimed_by, nextTarget);
+  if (!change.changes) {
+    const task = getTask(id);
+    return task ? { ok: false, reason: 'conflict', task } : { ok: false, reason: 'not_found' };
+  }
   const from = existing.status === 'idea' ? 'idea' : existing.claimed_by || existing.target || 'unassigned';
   const note = (input.note ?? '').trim();
   logActivity({
