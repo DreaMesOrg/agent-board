@@ -1,4 +1,6 @@
 import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -182,6 +184,36 @@ describe('notify', () => {
       sign(init.body as string, 'k'),
     );
     expect(JSON.parse(init.body as string).event).toBe('queue.granted');
+  });
+
+  it('does not forward signed events or report success through a redirect', async () => {
+    const paths: string[] = [];
+    const logs: string[] = [];
+    const server = createServer((req, res) => {
+      paths.push(req.url!);
+      req.resume();
+      if (req.url === '/hook') res.writeHead(307, { location: '/elsewhere' });
+      res.end();
+    }).listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing test port');
+      const webhookUrls = ['http://127.0.0.1:' + address.port + '/hook'];
+      await dispatch(
+        'task.created',
+        task(),
+        cfg({ webhookUrls, webhookSecret: TOKEN, timeoutMs: 2000 }),
+        fetch,
+        (message) => logs.push(message),
+      );
+      expect(paths).toEqual(['/hook']);
+      expect(logs.map((message) => JSON.parse(message))).toMatchObject([
+        { outcome: 'http_error', status: 307 },
+      ]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('retries, then gives up, logging sink indexes and never secrets', async () => {

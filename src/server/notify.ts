@@ -165,13 +165,15 @@ async function deliver(
     try {
       const res = await doFetch(url, {
         method: 'POST',
+        // Keep signed payloads at the configured sink, even on 307/308.
+        redirect: 'manual',
         headers: init.headers,
         body: init.body,
         signal: AbortSignal.timeout(cfg.timeoutMs),
       });
       record(res.ok ? 'http_ok' : 'http_error', res.status);
       if (res.ok) return true;
-      if (res.status >= 400 && res.status < 500 && res.status !== 429) return false;
+      if (res.status >= 300 && res.status < 500 && res.status !== 429) return false;
     } catch (error) {
       record(error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network_error');
     }

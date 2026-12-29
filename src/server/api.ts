@@ -649,7 +649,7 @@ export function createApiRouter(): Router {
     }
     if (!result.ok && result.reason === 'conflict') {
       res.status(409).json({
-        error: 'task is owned by another agent',
+        error: 'task status or ownership conflict. Refresh before retrying',
         claimed_by: result.task.claimed_by,
         task: result.task,
       });

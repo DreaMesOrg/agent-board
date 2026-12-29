@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -450,6 +451,28 @@ afterAll(() => {
 });
 
 describe('task lifecycle integrity', () => {
+  it('preserves a concurrent claim when a stale request abandons a todo', () => {
+    const task = repo.createTask({ title: 'concurrent claim' });
+    const other = new DatabaseSync(join(tempDir, 'board.db'));
+    const timestamp = Date.now();
+    // setStatus timestamps the write after validating the original todo.
+    const clock = vi.spyOn(Date, 'now').mockImplementationOnce(() => {
+      other.prepare("UPDATE tasks SET status = 'claimed', claimed_by = 'bob', claimed_at = ? WHERE id = ?")
+        .run(timestamp, task.id);
+      return timestamp;
+    });
+    try {
+      expect(repo.setStatus(task.id, 'abandoned', 'alice')).toMatchObject({
+        ok: false, reason: 'conflict', task: { status: 'claimed', claimed_by: 'bob' },
+      });
+      expect(repo.getTask(task.id)?.claimed_by).toBe('bob');
+      expect(repo.listComments(task.id).some((entry) => entry.kind === 'status')).toBe(false);
+    } finally {
+      clock.mockRestore();
+      other.close();
+    }
+  });
+
   it('does not let another agent release a claimed task', () => {
     const task = repo.createTask({ title: 'owned task' });
     expect(repo.claimTask(task.id, 'alice').ok).toBe(true);
