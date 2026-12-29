@@ -98,7 +98,7 @@ and claim before working.
 
 | Variable | Meaning |
 | --- | --- |
-| `AGENT_BOARD_WEBHOOK_URLS` | Comma-separated http(s) URLs (may embed tokens; never logged). Each gets a JSON `POST` |
+| `AGENT_BOARD_WEBHOOK_URLS` | Comma-separated http(s) URLs (may embed tokens; never logged). Each gets a JSON `POST`. Use the final URL because redirects are rejected |
 | `AGENT_BOARD_WEBHOOK_SECRET` | Optional; adds `X-Board-Signature: sha256=<hex HMAC-SHA256 of the raw body>` |
 | `AGENT_BOARD_DISCORD_BOT_TOKEN`, `AGENT_BOARD_DISCORD_CHANNEL_ID` | Bot posts `New board task #N for <target>: <title> — <board>/?task=N` for new tasks (no mentions, no embeds), except the skipped targets below |
 | `AGENT_BOARD_DISCORD_SKIP_TARGETS` | Comma-separated targets whose new tasks Discord skips, case-insensitive. Default `orchestrator,clashboard,brain,side`; setting it replaces the whole list. Tasks for anyone are always posted |

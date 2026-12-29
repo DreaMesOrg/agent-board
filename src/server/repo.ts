@@ -555,19 +555,26 @@ export function setStatus(
   const ts = now();
   const clearsClaim =
     status === 'idea' || status === 'todo' || status === 'done' || status === 'abandoned';
-  db()
+  // Another connection can claim or release the task after the checks above.
+  const change = db()
     .prepare(
       `UPDATE tasks
           SET status = ?,
               claimed_by = CASE WHEN ? THEN NULL ELSE claimed_by END,
               claimed_at = CASE WHEN ? THEN NULL ELSE claimed_at END,
               updated_at = ?
-        WHERE id = ?`,
+        WHERE id = ? AND status = ? AND claimed_by IS ?`,
     )
-    .run(status, clearsClaim ? 1 : 0, clearsClaim ? 1 : 0, ts, id);
+    .run(
+      status, clearsClaim ? 1 : 0, clearsClaim ? 1 : 0, ts, id,
+      existing.status, existing.claimed_by,
+    );
   const task = getTask(id);
   if (!task) {
     return { ok: false, reason: 'not_found' };
+  }
+  if (!change.changes) {
+    return { ok: false, reason: 'conflict', task };
   }
   logActivity({
     task_id: id,
